@@ -2,7 +2,7 @@
 
 Code accompanying **Systematic Review of Foundation Models for the Electrocardiogram: Performance, Benchmarking, Reproducibility, and Technical Design**.
 
-We examine when ECG foundation models improve on conventional deep neural networks trained from scratch, with a shared benchmark across tasks and training-data regimes. The study evaluates **24 pretrained models and 5 non-pretrained baselines** on 66-label ECG classification, structural heart disease screening, and sex prediction.
+The study evaluates 24 pretrained models and 5 non-pretrained baselines on 66-label ECG classification, structural heart disease screening, and sex prediction.
 
 [Data preparation](docs/DATASETS.md) · [Models, papers, and weights](docs/MODELS.md) · [Running experiments](docs/TRAINING.md)
 
@@ -22,7 +22,7 @@ The review characterizes 70 studies, covering publication venues, pretraining an
 4. **Foundation-model input matching:** model wrappers adapt sampling rate, input duration, and lead configuration to the corresponding pretraining setting. Multimodal models contribute their ECG encoder to this benchmark.
 5. **Repeated runs:** use five seeds: `703328`, `521173`, `862102`, `528089`, and `594293`. Evaluate models through the same training and metric pipeline.
 
-The [model catalog](docs/MODELS.md) lists the study's 24 pretrained configurations, five scratch baselines, and the additional CPC adapter.
+The [model catalog](docs/MODELS.md) lists the study's 24 pretrained configurations, and five scratch baselines.
 
 
 ## Quick start
@@ -38,7 +38,7 @@ python run.py --data Echonext \
 
 ### Example
 
-The following shows a full-data CODE-II disease-classification configuration. It requires the CODE-II data and implementations, which will be available after the public data release. Replace the paths with your dataset and downloaded checkpoint locations.
+The following shows a full-data CODE-II 66-disease-classification configuration. It requires the CODE-II-open and CODE-II-test data, which will be available after the public data release. Replace the paths with your dataset and downloaded checkpoint locations.
 
 ```bash
 seed=703328
