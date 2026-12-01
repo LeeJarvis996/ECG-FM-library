@@ -1,8 +1,13 @@
 """
 PCLR Model - PyTorch reproduction of the Keras PCLR ECG model.
-Paper : Diamant et al. (2022), Patient contrastive learning: A performant, expressive,
-         and practical approach to electrocardiogram modeling.
-Code  : https://github.com/broadinstitute/ml4h/tree/master/model_zoo/PCLR
+
+Architecture: 4-block ResNet-style 1D CNN for ECG signals.
+  Stem:   Conv1D(12->64, k=16) -> BN -> ReLU
+  Block1: 64->128,  downsample 4x
+  Block2: 128->196, downsample 4x
+  Block3: 196->256, downsample 4x
+  Block4: 256->320, downsample 4x
+  GlobalAvgPool -> Linear(320 -> num_class)
 """
 
 import math
@@ -16,27 +21,16 @@ import torch.nn.functional as F
 # Utility functions (ECG preprocessing)
 # ──────────────────────────────────────────────────────────────────────
 
-def resampling(x: torch.Tensor, sample_rate: int, target_sample_rate: int = 500) -> torch.Tensor:
+def preprocess_ecg(x: torch.Tensor) -> torch.Tensor:
+    """Interpolate the complete (B, C, L) record to 4096 endpoint-aligned samples.
+
+    Matches ml4h/model_zoo/PCLR/preprocess_ecg.py, which uses np.interp
+    over [0, 1]. Pretraining used 10-second, 12-lead ECGs in mV.
+    This does not impose a separate 500 Hz resampling or truncate the record.
     """
-    Resample ECG signal from sample_rate to target_sample_rate.
-    x: (batch, channels, length)
-    """
-    if sample_rate == target_sample_rate:
+    if x.shape[-1] == 4096:
         return x
-    target_length = int(x.shape[2] * target_sample_rate / sample_rate)
-    return F.interpolate(x, size=target_length, mode='linear', align_corners=False)
-
-
-def reshape_ecg(length: int, new_len: int, input: torch.Tensor) -> torch.Tensor:
-    """
-    Pad or crop ECG signal to new_len.
-    input: (batch, channels, length)
-    """
-    if length >= new_len:
-        return input[:, :, :new_len]
-    else:
-        pad_size = new_len - length
-        return F.pad(input, (0, pad_size), mode='constant', value=0)
+    return F.interpolate(x, size=4096, mode='linear', align_corners=True)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -104,7 +98,8 @@ class ResBlock(nn.Module):
         MaxPool1D(4, 4, same)
         -> Conv1D(in_ch -> out_ch, k=1, s=1, same)
 
-    Merge:  Add -> BN -> ReLU
+    Merge: Add -> BN -> ReLU. The next skip path receives the raw sum,
+    whereas the next main path receives the post-activation tensor.
     """
 
     def __init__(self, in_channels: int, out_channels: int,
@@ -124,7 +119,8 @@ class ResBlock(nn.Module):
         self.bn_out = nn.BatchNorm1d(out_channels, eps=1e-3, momentum=0.01)
         self.relu_out = nn.ReLU(inplace=True)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, inputs):
+        x, residual = inputs
         # Main path
         main = self.conv_main1(x)
         main = self.bn_main1(main)
@@ -132,14 +128,14 @@ class ResBlock(nn.Module):
         main = self.conv_main2(main)
 
         # Skip path
-        skip = self.pool_skip(x)
+        skip = self.pool_skip(residual)
         skip = self.conv_skip(skip)
 
         # Merge
-        out = main + skip
-        out = self.bn_out(out)
+        residual = main + skip
+        out = self.bn_out(residual)
         out = self.relu_out(out)
-        return out
+        return out, residual
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -149,6 +145,13 @@ class ResBlock(nn.Module):
 class Model(nn.Module):
     """
     PCLR ECG model (PyTorch).
+
+    Args:
+        configs: configuration object with attributes:
+            - num_class (int): number of output classes
+            - ecg_sample_rate (int): input ECG sample rate
+            - random_initialization (bool): if False, load weights from .h5
+            - pretrained_model_path (str): path to the .h5 weight file
     """
 
     def __init__(self, configs):
@@ -257,15 +260,20 @@ class Model(nn.Module):
         total_params = sum(p.numel() for p in self.parameters()) + \
                        sum(b.numel() for b in self.buffers())
         classifier_params = sum(p.numel() for p in self.classifier.parameters())
-        backbone_params = total_params - classifier_params
+        # Keras has no PyTorch num_batches_tracked buffers to import.
+        batch_counters = sum(b.numel() for name, b in self.named_buffers()
+                             if name.endswith('num_batches_tracked'))
+        backbone_params = total_params - classifier_params - batch_counters
         ratio = loaded_params / backbone_params * 100 if backbone_params > 0 else 0
 
         print(f'[PCLR] Loaded pretrained weights from {pretrained_path}')
-        print(f'[PCLR] Successfully loaded {loaded_params:,} / {backbone_params:,} backbone parameters ({ratio:.2f}%)')
+        print(f'[PCLR] Successfully loaded {loaded_params:,} / {backbone_params:,} backbone weight/statistic values ({ratio:.2f}%)')
+        print(f'[PCLR] {batch_counters} PyTorch BatchNorm counters initialized locally (not pretrained weights).')
         if failed_layers:
             print(f'[PCLR] Failed to load {len(failed_layers)} layer(s):')
             for name, err in failed_layers:
                 print(f'       - {name}: {err}')
+            raise RuntimeError('PCLR pretrained backbone loading is incomplete; see failed layers above.')
         else:
             print(f'[PCLR] All backbone layers loaded successfully.')
     # ----------------------------------------------------------------
@@ -281,20 +289,18 @@ class Model(nn.Module):
         """
         # (B, L, C) -> (B, C, L)  — PyTorch channels-first
         x = x.transpose(1, 2)
-        # Resample to 500 Hz if needed
-        if self.ecg_sample_rate != 500:
-            x = resampling(x, sample_rate=self.ecg_sample_rate, target_sample_rate=500)
-        x = reshape_ecg(length=x.shape[2], new_len=4096, input=x)
+        x = preprocess_ecg(x)
 
         # Backbone
         x = self.stem_conv(x)
         x = self.stem_bn(x)
         x = self.stem_relu(x)
 
-        x = self.block1(x)
-        x = self.block2(x)
-        x = self.block3(x)
-        x = self.block4(x)
+        # Official ResidualUnit propagates both the activation and raw sum.
+        x, residual = self.block1((x, x))
+        x, residual = self.block2((x, residual))
+        x, residual = self.block3((x, residual))
+        x, residual = self.block4((x, residual))
 
         # Global average pooling
         x = x.mean(dim=2)  # (B, 320)

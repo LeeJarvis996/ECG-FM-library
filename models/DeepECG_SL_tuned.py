@@ -10,6 +10,8 @@ Reference
 
 The released DeepECG-SL best model is a 1-D EfficientNet-V2-S ("s_v2") with the
 Squeeze-and-Excitation / (Fused-)MBConv block design optimised on the MHI dataset.
+~1.51 M parameters. The whole architecture is vendored below so this single file is
+self-contained, matching the convention of the other *_tuned models in this repo.
 
 Checkpoint
 ----------
@@ -20,6 +22,13 @@ HeartWise releases several artefacts; this loader auto-detects all of them from
   * ``efficientnetv2_*.pt``          -> TorchScript (jit) task checkpoints
                                         (HF: heartwise/efficientnetv2_77_classes, ...)
   * a plain ``state_dict`` / ``{'state_dict': ...}`` / ``{'model': ...}``
+In every case the convolutional backbone is loaded and the classification head is
+re-initialised for ``configs.num_class`` outputs (partial name+shape matching).
+
+The architecture has no size variants in the released weights (only "s_v2" was kept),
+but the variant is auto-selected from the checkpoint file name if it contains
+``_m_``/``medium`` or ``_l_``/``large`` so that future medium/large releases load
+without code changes.
 """
 import os
 import math
@@ -397,9 +406,10 @@ class Model(nn.Module):
         # x: (B, seq_len, 12) -> (B, 12, seq_len)
         x = x.transpose(1, 2)
         # DeepECG operates natively at 250 Hz (Supp. S2 preprocessing, fs=250;
-        # 10 s => 2500 samples). The 500 Hz upsampling mentioned in the main text
-        # applies only to the ECGFounder / ECG-FM baselines, not to DeepECG.
+        # 10 s => 2500 samples).
         if self.ecg_sample_rate != 250:
             x = resampling(x, sample_rate=self.ecg_sample_rate, target_sample_rate=250)
-        x = x.float()
+        # Official models/efficientnet_wrapper.py converts mV to the MHI
+        # amplitude scale before the encoder. Do not normalize per record.
+        x = x.float() * (1.0 / 0.0048)
         return self.backbone(x)
