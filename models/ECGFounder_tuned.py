@@ -1,10 +1,3 @@
-"""
-ECGFounder
-
-Paper : "An Electrocardiogram Foundation Model Built on over 10 Million Recordings"
-Code  : https://github.com/PKUDigitalHealth/ECGFounder
-"""
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -36,13 +29,17 @@ class MyConv1dPadSame(nn.Module):
 
     def forward(self, x):
         net = x
+
+        # compute pad shape
         in_dim = net.shape[-1]
         out_dim = (in_dim + self.stride - 1) // self.stride
         p = max(0, (out_dim - 1) * self.stride + self.kernel_size - in_dim)
         pad_left = p // 2
         pad_right = p - pad_left
         net = F.pad(net, (pad_left, pad_right), "constant", 0)
+        # print(net.shape)
         net = self.conv(net)
+
         return net
 
 
@@ -303,12 +300,27 @@ class BasicStage(nn.Module):
 
 class Net1D(nn.Module):
     """
+
     Input:
         X: (n_samples, n_channel, n_length)
         Y: (n_samples)
 
     Output:
         out: (n_samples)
+
+    params:
+        in_channels
+        base_filters
+        filter_list: list, filters for each stage
+        m_blocks_list: list, number of blocks of each stage
+        kernel_size
+        stride
+        groups_width
+        n_stages
+        n_classes
+        use_bn
+        use_do
+
     """
 
     def __init__(self, in_channels, base_filters, ratio, filter_list, m_blocks_list, kernel_size, stride, groups_width,
@@ -395,10 +407,10 @@ class Model(nn.Module):
 
         self.ft_12lead_ECGFounder = Net1D(
            in_channels=12,
-           base_filters=64,
+           base_filters=64, #32 64
            ratio=1,
-           filter_list=[64,160,160,400,400,1024,1024],
-           m_blocks_list=[2,2,2,3,3,4,4],
+           filter_list=[64,160,160,400,400,1024,1024],    #[16,32,32,80,80,256,256] [32,64,64,160,160,512,512] [64,160,160,400,400,1024,1024]
+           m_blocks_list=[2,2,2,3,3,4,4],   #[2,2,2,2,2,2,2] [2,2,2,3,3,4,4]
            kernel_size=16,
            stride=2,
            groups_width=16,
@@ -410,7 +422,14 @@ class Model(nn.Module):
         if not configs.random_initialization:
             self.__initialize_weights(configs.pretrained_model_path)
 
+    # def __initialize_weights(self, pretrained_path):
+    #     checkpoint = torch.load(pretrained_path, map_location="cpu")
+    #     state_dict = checkpoint['state_dict']
+    #     state_dict = {k: v for k, v in state_dict.items() if not k.startswith('dense.')}
+    #     self.ft_12lead_ECGFounder.load_state_dict(state_dict, strict=False)
+
     def __initialize_weights(self, pretrained_path):
+        # checkpoint = torch.load(pretrained_path, map_location="cpu")
         checkpoint = torch.load(
             pretrained_path,
             map_location="cpu",
@@ -436,7 +455,7 @@ class Model(nn.Module):
         x = x.transpose(1,2)
         if self.ecg_sample_rate != 500:
             x = resampling(x, sample_rate=self.ecg_sample_rate, target_sample_rate=500)
-        x = reshape_ecg(length=x.shape[2], new_len=10 * 5000, input=x)
+        x = reshape_ecg(length=x.shape[2], new_len=10 * 500, input=x)
         x = self.ft_12lead_ECGFounder(x)
         return x
 
